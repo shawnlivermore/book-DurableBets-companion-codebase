@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Run record, version 0.1",
+  "description": "Three append-only row types joined by run_id. One JSON object per line in runs.jsonl, events.jsonl and outcomes.jsonl.",
+  "$defs": {
+    "run": {
+      "type": "object",
+      "required": ["run_id", "agent", "owner", "acting_as", "versions", "input", "started_at", "schema_version"],
+      "properties": {
+        "run_id": {"type": "string"},
+        "agent": {"type": "string", "description": "Registry name of the agent"},
+        "owner": {"type": "string", "description": "Team that answers for the agent"},
+        "acting_as": {"type": "string", "description": "Identity the run used"},
+        "versions": {
+          "type": "object",
+          "required": ["model", "prompt", "tools", "harness"],
+          "properties": {
+            "model": {"type": "string"}, "prompt": {"type": "string"},
+            "tools": {"type": "string"}, "harness": {"type": "string"}
+          }
+        },
+        "input": {"description": "The task as given, or a reference to where it is stored"},
+        "started_at": {"type": "number"},
+        "parent_run_id": {"type": ["string", "null"]},
+        "schema_version": {"type": "string"}
+      }
+    },
+    "event": {
+      "type": "object",
+      "required": ["run_id", "seq", "type", "name", "payload", "at"],
+      "properties": {
+        "run_id": {"type": "string"},
+        "seq": {"type": "integer", "minimum": 0, "description": "0, 1, 2 ... with no gaps"},
+        "type": {"enum": ["model_call", "tool_call", "tool_result", "human_input", "error", "final"]},
+        "name": {"type": "string"},
+        "payload": {},
+        "tokens_in": {"type": "integer"}, "tokens_out": {"type": "integer"},
+        "cost_usd": {"type": "number"}, "latency_ms": {"type": "integer"},
+        "at": {"type": "number"}
+      }
+    },
+    "outcome": {
+      "type": "object",
+      "required": ["run_id", "signal", "value", "source", "observed_at"],
+      "properties": {
+        "run_id": {"type": "string"},
+        "signal": {"type": "string", "description": "For example reviewer_hidden, ticket_reopened, reverted"},
+        "value": {},
+        "source": {"type": "string", "description": "System or person that reported it"},
+        "observed_at": {"type": "number"}
+      }
+    }
+  }
+}
