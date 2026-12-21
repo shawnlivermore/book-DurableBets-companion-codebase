@@ -8,6 +8,10 @@ Replay feeds the policy the recorded input, and answers each tool call from the 
 long as the candidate asks for the same call the original run made. The first time it asks for
 something different, the record has no answer for it, so replay stops and reports where.
 
+A model can ask for several tools in one turn, so calls and results do not always alternate.
+Each result is paired with its own call: by call_id when the record carries one, and otherwise
+in order, the first unanswered call taking the next result.
+
 That limit is the point. Offline replay tells you exactly where a change first alters behaviour,
 at no cost and with no side effects. Everything after that step needs a sandbox or shadow traffic.
 """
@@ -36,9 +40,19 @@ class ReplayResult:
 def replay(trajectory: Trajectory, policy: Callable[[list], dict], max_steps: int = 50) -> ReplayResult:
     recorded_calls = []
     events = trajectory.events
+    claimed = set()
     for i, e in enumerate(events):
         if e.type == "tool_call":
-            result = next((r.payload for r in events[i + 1:] if r.type == "tool_result"), None)
+            later = [j for j in range(i + 1, len(events))
+                     if events[j].type == "tool_result" and j not in claimed]
+            if e.call_id:
+                later = [j for j in later if events[j].call_id == e.call_id]
+            else:
+                later = [j for j in later if not events[j].call_id]
+            result = None
+            if later:
+                claimed.add(later[0])
+                result = events[later[0]].payload
             recorded_calls.append(({"name": e.name, "args": e.payload}, result))
 
     transcript = [{"role": "input", "content": trajectory.header.input}]

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Run record, version 0.1",
+  "title": "Run record, version 0.2",
   "description": "Three append-only row types joined by run_id. One JSON object per line in runs.jsonl, events.jsonl and outcomes.jsonl.",
   "$defs": {
     "run": {
@@ -36,7 +36,8 @@
         "payload": {},
         "tokens_in": {"type": "integer"}, "tokens_out": {"type": "integer"},
         "cost_usd": {"type": "number"}, "latency_ms": {"type": "integer"},
-        "at": {"type": "number"}
+        "at": {"type": "number"},
+        "call_id": {"type": "string", "description": "Pairs a tool_result with its tool_call when calls run in parallel"}
       }
     },
     "outcome": {

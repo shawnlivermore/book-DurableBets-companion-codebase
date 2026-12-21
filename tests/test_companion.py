@@ -136,5 +136,112 @@ class MemoryTests(unittest.TestCase):
         self.assertLessEqual(len(self.m.injected(max_bytes=100).encode()), 100)
 
 
+class ReviewFindingsTests(unittest.TestCase):
+    """One test for each failure found in the December 2026 review."""
+
+    def test_gate_holds_when_a_regression_task_has_no_trials(self):
+        d = decide({"a": [True, True]}, {"a": []}, {"c": [True]}, {"c": [True]})
+        self.assertFalse(d.promote)
+
+    def test_gate_holds_when_hard_tasks_are_dropped(self):
+        d = decide({"a": [True]}, {"a": [True]},
+                   {"easy": [True] * 3, "hard": [False] * 3}, {"easy": [True] * 3},
+                   {"h1": [True] * 3, "h2": [False] * 3}, {"h1": [True] * 3})
+        self.assertFalse(d.promote)
+        self.assertTrue(any("capability tasks not run" in r for r in d.reasons))
+        self.assertTrue(any("held-out tasks not run" in r for r in d.reasons))
+
+    def test_gate_holds_above_the_cost_ceiling_whatever_the_gain(self):
+        d = decide({"a": [True]}, {"a": [True]}, {"c": [True] * 19 + [False]}, {"c": [True] * 20},
+                   {"h": [True]}, {"h": [True]}, 0.04, 4.0)
+        self.assertFalse(d.promote)
+
+    def test_gate_says_which_checks_it_did_not_run(self):
+        d = decide({"a": [True]}, {"a": [True]}, {"c": [True]}, {"c": [True]})
+        self.assertTrue(d.promote)
+        self.assertEqual(sum("not checked" in r for r in d.reasons), 2)
+
+    def test_gate_holds_when_a_flaky_task_stops_passing(self):
+        d = decide({"a": [True, True, False]}, {"a": [False] * 3}, {"c": [True]}, {"c": [True]})
+        self.assertFalse(d.promote)
+
+    def _parallel_run(self, store, ids):
+        h = store.start_run("x", "t", "svc", V, {"q": 1})
+        a, b = ids
+        store.append(h.run_id, "tool_call", "A", {"k": 1}, call_id=a)
+        store.append(h.run_id, "tool_call", "B", {"k": 2}, call_id=b)
+        if a:   # with ids, results may come back in either order
+            store.append(h.run_id, "tool_result", "B", "resultB", call_id=b)
+            store.append(h.run_id, "tool_result", "A", "resultA", call_id=a)
+        else:
+            store.append(h.run_id, "tool_result", "A", "resultA")
+            store.append(h.run_id, "tool_result", "B", "resultB")
+        store.append(h.run_id, "final", payload="done")
+        return store.load(h.run_id)
+
+    def test_replay_pairs_parallel_results_with_their_calls(self):
+        for ids in (("", ""), ("c1", "c2")):
+            seen = []
+
+            def policy(transcript):
+                seen[:] = [m["content"] for m in transcript if m["role"] == "tool_result"]
+                if len(seen) == 0:
+                    return {"type": "tool_call", "name": "A", "args": {"k": 1}}
+                if len(seen) == 1:
+                    return {"type": "tool_call", "name": "B", "args": {"k": 2}}
+                return {"type": "final", "output": "done"}
+
+            r = replay(self._parallel_run(RunStore(tempfile.mkdtemp()), ids), policy)
+            self.assertEqual(seen, ["resultA", "resultB"])
+            self.assertTrue(r.identical)
+
+    def test_two_writers_never_leave_a_gap(self):
+        d = tempfile.mkdtemp()
+        one, two = RunStore(d), RunStore(d)
+        h = one.start_run("x", "t", "svc", V, {})
+        one.append(h.run_id, "tool_call", "A", {})
+        two.append(h.run_id, "tool_call", "A", {})
+        one.append(h.run_id, "tool_result", "A", 1)
+        self.assertEqual([e.seq for e in one.load(h.run_id).events], [0, 1, 2])
+
+    def test_a_line_cut_short_is_skipped_and_counted(self):
+        store = RunStore(tempfile.mkdtemp())
+        h = store.start_run("x", "t", "svc", V, {})
+        store.append(h.run_id, "tool_call", "A", {})
+        with open(os.path.join(store.dir, "events.jsonl"), "a") as f:
+            f.write('{"run_id": "zz", "se')
+        store.append(h.run_id, "final", payload="done")
+        t = store.load(h.run_id)
+        self.assertEqual([e.seq for e in t.events], [0, 1])
+        self.assertGreaterEqual(store.damaged_lines, 1)
+
+    def test_redaction_runs_before_anything_is_written(self):
+        store = RunStore(tempfile.mkdtemp(), redact=lambda p: "[redacted]" if "card" in str(p) else p)
+        h = store.start_run("x", "t", "svc", V, {"card": "4111"})
+        store.append(h.run_id, "tool_call", "pay", {"card": "4111"})
+        for name in ("runs.jsonl", "events.jsonl"):
+            with open(os.path.join(store.dir, name)) as f:
+                self.assertNotIn("4111", f.read())
+
+    def test_erase_removes_the_run_and_logs_it(self):
+        store = RunStore(tempfile.mkdtemp())
+        keep = demo.run(store, demo.policy_v1, V, {"order": "A100"})
+        gone = demo.run(store, demo.policy_v1, V, {"order": "A200"})
+        store.record_outcome(gone, "reviewer_hidden", True, "desk")
+        self.assertGreater(store.erase([gone], "erasure request", "privacy desk"), 0)
+        self.assertEqual(store.run_ids(), [keep])
+        self.assertRaises(KeyError, store.load, gone)
+        self.assertEqual(len(list(store._rows("erasures.jsonl"))), 1)
+
+    def test_forget_can_erase_the_pages_it_finds(self):
+        m = FileMemory(tempfile.mkdtemp())
+        m.create("p.md", "about one person", "agent-1", "run1")
+        m.create("q.md", "about nobody", "agent-1", "run2")
+        self.assertEqual(m.forget(["run1"], erase=True), ["p.md"])
+        self.assertRaises(FileNotFoundError, m.view, "p.md")
+        self.assertEqual(m.view("q.md"), "about nobody")
+        self.assertEqual(m.forget(["run1"]), [])
+
+
 if __name__ == "__main__":
     unittest.main()

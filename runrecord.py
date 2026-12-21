@@ -7,6 +7,11 @@ Three kinds of row, all append-only and joined by run_id:
   Outcome    written later, often by a different system, when the world reports what happened
              (the reviewer hid it, the ticket reopened, the change was reverted).
 
+Rows are only ever appended. The one exception is erase(), the retention and erasure rule: it
+removes every row of the named runs and leaves a line saying that it did. Pass a redact function
+to the store and every payload goes through it before it is written, because a secret written
+to an append-only file stays there.
+
 Nothing here depends on a model vendor, an agent framework or a database. The store is three
 JSON Lines files so the format can be read without this code.
 """
@@ -17,9 +22,14 @@ import os
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
-SCHEMA_VERSION = "0.1"
+try:
+    import fcntl
+except ImportError:        # not on Windows; appends are then safe for one writer only
+    fcntl = None
+
+SCHEMA_VERSION = "0.2"
 EVENT_TYPES = ("model_call", "tool_call", "tool_result", "human_input", "error", "final")
 
 
@@ -57,6 +67,7 @@ class Event:
     cost_usd: float = 0.0
     latency_ms: int = 0
     at: float = 0.0
+    call_id: str = ""     # pairs a tool_result with its tool_call when calls run in parallel
 
 
 @dataclass
@@ -88,45 +99,83 @@ class Trajectory:
 
 
 class RunStore:
-    """Append-only store. There is no update and no delete."""
+    """Append-only store. Safe for several writers on one machine: each append takes a file lock."""
 
-    def __init__(self, directory: str):
+    def __init__(self, directory: str, redact: Optional[Callable[[Any], Any]] = None):
         self.dir = directory
         os.makedirs(directory, exist_ok=True)
-        self._next_seq: dict = {}
+        self.redact = redact or (lambda payload: payload)
+        self.damaged_lines = 0     # lines that could not be read, usually a write cut short
 
-    def _append(self, name: str, row: dict) -> None:
-        with open(os.path.join(self.dir, name), "a", encoding="utf-8") as f:
-            f.write(json.dumps(row, sort_keys=True) + "\n")
+    def _append(self, name: str, row: dict, number_within_run: bool = False) -> dict:
+        """Append one row under a lock. Events get the next sequence number for their run here,
+        inside the lock, so two writers can never hand out the same number."""
+        with open(os.path.join(self.dir, name), "a+", encoding="utf-8") as f:
+            if fcntl:
+                fcntl.flock(f, fcntl.LOCK_EX)
+            f.seek(0)
+            existing = f.read()
+            if number_within_run:
+                row["seq"] = sum(1 for r in self._parse(existing) if r["run_id"] == row["run_id"])
+            torn = "\n" if existing and not existing.endswith("\n") else ""
+            f.write(torn + json.dumps(row, sort_keys=True) + "\n")
+        return row
+
+    def _parse(self, text: str, count_damage: bool = False) -> Iterator[dict]:
+        for line in text.split("\n"):
+            if not line.strip():
+                continue
+            try:
+                yield json.loads(line)
+            except json.JSONDecodeError:
+                if count_damage:
+                    self.damaged_lines += 1
 
     def _rows(self, name: str) -> Iterator[dict]:
         path = os.path.join(self.dir, name)
         if not os.path.exists(path):
             return
         with open(path, encoding="utf-8") as f:
-            for line in f:
-                if line.strip():
-                    yield json.loads(line)
+            yield from self._parse(f.read(), count_damage=True)
 
     def start_run(self, agent: str, owner: str, acting_as: str, versions: Versions,
                   input: Any, parent_run_id: Optional[str] = None) -> RunHeader:
         header = RunHeader(run_id=uuid.uuid4().hex, agent=agent, owner=owner, acting_as=acting_as,
-                           versions=versions, input=input, started_at=time.time(),
+                           versions=versions, input=self.redact(input), started_at=time.time(),
                            parent_run_id=parent_run_id)
         self._append("runs.jsonl", asdict(header))
-        self._next_seq[header.run_id] = 0
         return header
 
     def append(self, run_id: str, type: str, name: str = "", payload: Any = None, **metrics) -> Event:
         if type not in EVENT_TYPES:
             raise ValueError(f"unknown event type: {type}")
-        if run_id not in self._next_seq:
-            self._next_seq[run_id] = sum(1 for r in self._rows("events.jsonl") if r["run_id"] == run_id)
-        event = Event(run_id=run_id, seq=self._next_seq[run_id], type=type, name=name,
-                      payload=payload, at=time.time(), **metrics)
-        self._append("events.jsonl", asdict(event))
-        self._next_seq[run_id] += 1
+        event = Event(run_id=run_id, seq=-1, type=type, name=name,
+                      payload=self.redact(payload), at=time.time(), **metrics)
+        event.seq = self._append("events.jsonl", asdict(event), number_within_run=True)["seq"]
         return event
+
+    def erase(self, run_ids, reason: str, requested_by: str) -> int:
+        """The retention and erasure rule: remove every row of these runs, and record that it was
+        done. Returns the number of rows removed. Erase the memory pages derived from the same
+        runs with FileMemory.forget(run_ids, erase=True)."""
+        gone, removed = set(run_ids), 0
+        for name in ("runs.jsonl", "events.jsonl", "outcomes.jsonl"):
+            path = os.path.join(self.dir, name)
+            if not os.path.exists(path):
+                continue
+            with open(path, "r+", encoding="utf-8") as f:
+                if fcntl:
+                    fcntl.flock(f, fcntl.LOCK_EX)
+                rows = list(self._parse(f.read()))
+                kept = [r for r in rows if r["run_id"] not in gone]
+                removed += len(rows) - len(kept)
+                f.seek(0)
+                f.truncate()
+                f.writelines(json.dumps(r, sort_keys=True) + "\n" for r in kept)
+        self._append("erasures.jsonl", {"run_ids": sorted(gone), "reason": reason,
+                                        "requested_by": requested_by, "rows_removed": removed,
+                                        "at": time.time()})
+        return removed
 
     def record_outcome(self, run_id: str, signal: str, value: Any, source: str) -> Outcome:
         outcome = Outcome(run_id=run_id, signal=signal, value=value, source=source,

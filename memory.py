@@ -6,7 +6,12 @@
   3. One writer per page. The first agent to create a page owns it; others read it.
 
 Rule 2 is what makes erasure possible. If a person asks for their data to be removed, forget()
-lists every page derived from their runs, so the notes can be removed along with the transcripts.
+lists every page derived from their runs, and forget(..., erase=True) removes those pages and
+logs that it did, so the notes go along with the transcripts.
+
+The agent name on a write is whatever the caller says it is. The platform that calls this code
+has to establish that identity; this file only enforces the rules once it is known. Reads are
+not scoped by agent here either.
 
 The file commands (view, create, str_replace, delete) follow the shape of Anthropic's memory
 tool, in which the model requests a file operation and your application carries it out against
@@ -54,7 +59,7 @@ class FileMemory:
         live = None
         for row in self._history():
             if row["path"] == path:
-                live = None if row["op"] == "delete" else (live or row["agent"])
+                live = None if row["op"] in ("delete", "erase") else (live or row["agent"])
         return live
 
     def _check_writer(self, path: str, agent: str) -> None:
@@ -104,12 +109,18 @@ class FileMemory:
         runs = []
         for row in self._history():
             if row["path"] == path:
-                runs = [] if row["op"] == "delete" else runs + [row["run_id"]]
+                runs = [] if row["op"] in ("delete", "erase") else runs + [row["run_id"]]
         return runs
 
-    def forget(self, run_ids) -> list:
-        """Pages that still exist and were derived from any of these runs."""
+    def forget(self, run_ids, erase: bool = False, requested_by: str = "retention") -> list:
+        """Pages that still exist and were derived from any of these runs. With erase=True the
+        pages are removed as well, whoever owns them, and each removal is logged."""
         wanted = set(run_ids)
         paths = {row["path"] for row in self._history()}
-        return sorted(p for p in paths
-                      if os.path.exists(self._resolve(p)) and wanted & set(self.provenance(p)))
+        found = sorted(p for p in paths
+                       if os.path.exists(self._resolve(p)) and wanted & set(self.provenance(p)))
+        if erase:
+            for p in found:
+                os.remove(self._resolve(p))
+                self._log("erase", p, requested_by, ",".join(sorted(wanted)))
+        return found

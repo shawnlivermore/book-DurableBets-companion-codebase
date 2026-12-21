@@ -52,6 +52,24 @@ The event types line up with the operations in the OpenTelemetry generative-AI c
 (model inference, agent invocation, tool execution) without depending on them. Those conventions
 were still marked as in development when this was written.
 
+## Changes in 0.2
+
+- **Gate.** A candidate must run every task the baseline ran, in every set, with at least one
+  trial. A regression task that sometimes passed and now never passes holds the change. Cost has
+  a hard ceiling that no gain excuses. A check whose inputs were not supplied is reported as not
+  checked.
+- **Replay.** Tool results are paired with their own calls, by `call_id` or in order, so a turn
+  with several calls replays correctly.
+- **Run record.** Appends take a file lock and number events inside it, so several writers on
+  one machine cannot produce a gap. A line cut short by a crash is skipped and counted, not
+  fatal. `redact` runs on every payload before it is written. `erase()` is the retention and
+  erasure rule, and it logs what it removed.
+- **Memory.** `forget(run_ids, erase=True)` removes the pages it finds and logs each removal.
+
+Still true: the agent name on a memory write is asserted by the caller, memory reads are not
+scoped, payloads are stored inline with no reference or hash, and tools get no idempotency key.
+Those belong to the platform around this code, and the book's Chapter 8 and Appendix C say why.
+
 ## Status
 
-Version 0.1, by Shawn Livermore. Released under the MIT License; see `LICENSE`.
+Version 0.2, by Shawn Livermore. Released under the MIT License; see `LICENSE`.
