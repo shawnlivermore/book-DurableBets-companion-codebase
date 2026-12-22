@@ -72,4 +72,4 @@ Those belong to the platform around this code, and the book's Chapter 9 and Appe
 
 ## Status
 
-Version 0.2. The published copy is at https://github.com/shawnlivermore/book-DurableBets-companion-codebase under the MIT License. This folder is the working copy; push any change here to that repository too.
+Version 0.2, by Shawn Livermore. Released under the MIT License; see `LICENSE`.
