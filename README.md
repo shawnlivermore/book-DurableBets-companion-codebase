@@ -1,6 +1,6 @@
 # Durable Bets: companion code
 
-Working code for the contracts described in *Durable Bets*, Chapter 8 and Appendix C. It has no
+Working code for the contracts described in *Durable Bets*, Chapter 9 and Appendix C. It has no
 dependencies beyond Python 3.9 or later, calls no model and needs no API key.
 
 The book's argument is that the tools around an agent expire faster than the decisions, so the
@@ -68,8 +68,8 @@ were still marked as in development when this was written.
 
 Still true: the agent name on a memory write is asserted by the caller, memory reads are not
 scoped, payloads are stored inline with no reference or hash, and tools get no idempotency key.
-Those belong to the platform around this code, and the book's Chapter 8 and Appendix C say why.
+Those belong to the platform around this code, and the book's Chapter 9 and Appendix C say why.
 
 ## Status
 
-Version 0.2, by Shawn Livermore. Released under the MIT License; see `LICENSE`.
+Version 0.2. The published copy is at https://github.com/shawnlivermore/book-DurableBets-companion-codebase under the MIT License. This folder is the working copy; push any change here to that repository too.
